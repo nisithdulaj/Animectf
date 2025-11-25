@@ -1,0 +1,142 @@
+<?php
+include "../includes/header.php";
+?>
+
+<div class="page-container">
+    <h2 class="neon-title">[SQLi] Broken Login Portal</h2>
+
+    <!-- Story panel -->
+    <div class="story-panel">
+        <p class="story">
+            You find an old login portal. It seems fragile, almost begging for experimentation.
+            Some gates are more trusting than they appear.
+        </p>
+        <p class="story">
+            Perhaps typing the right pattern instead of real credentials could trick the system…
+        </p>
+    </div>
+
+    <!-- Cryptic hints -->
+    <div class="hint-panel"><strong>Hint A:</strong> Some gates read patterns, not truth. A subtle twist may work.</div>
+    <div class="hint-panel"><strong>Hint B:</strong> Look for symbols that change logic silently.</div>
+    <div class="hint-panel"><strong>Hint C:</strong> The wall of checks can be crossed with a clever statement.</div>
+    <div class="hint-panel"><strong>Hint D:</strong> The prize hides where the gate forgets to validate carefully.</div>
+
+<?php
+// ---------------------------
+// DB connection (robust, with sensible fallbacks)
+// ---------------------------
+// Use env vars if provided, else fallback to the container name + port that works in Docker.
+$host   = 'ctf-mysql';
+$port   = 3306;
+$user   = getenv('DB_USER') ?: 'ctfuser';
+$pass   = getenv('DB_PASS') ?: 'ctfpass';
+$dbname = getenv('DB_NAME') ?: 'ctf';
+
+// Try connecting directly to the desired DB (may fail if DB not created yet)
+$conn = @new mysqli($host, $user, $pass, $dbname, $port);
+
+// If connection failed, attempt to connect without selecting DB to create it (useful for first-run)
+if ($conn->connect_error) {
+    // Attempt to connect without specifying DB to create it
+    $tmp = @new mysqli($host, $user, $pass, '', $port);
+    if ($tmp && !$tmp->connect_error) {
+        $safe_db = $tmp->real_escape_string($dbname);
+        $createDbSql = "CREATE DATABASE IF NOT EXISTS `{$safe_db}` CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci";
+        if (! $tmp->query($createDbSql)) {
+            echo "<div class='warning'>Failed to create database: " . htmlspecialchars($tmp->error) . "</div>";
+            include "../includes/footer.php";
+            exit;
+        }
+        // select DB and swap connection objects
+        $tmp->select_db($dbname);
+        if ($conn) { @$conn->close(); }
+        $conn = $tmp;
+    } else {
+        // Could not connect at all — show friendly debug and stop rendering DB-dependent logic
+        echo "<div class='warning'>Database connection failed: " . htmlspecialchars($conn->connect_error) .
+             ". Host: " . htmlspecialchars($host) . " Port: " . htmlspecialchars($port) . "</div>";
+        include "../includes/footer.php";
+        exit;
+    }
+}
+
+// Ensure users table exists and seed sample users (safe to run repeatedly)
+$createTableSql = <<<SQL
+CREATE TABLE IF NOT EXISTS users (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  username VARCHAR(80) UNIQUE,
+  password VARCHAR(120)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+SQL;
+$conn->query($createTableSql);
+$conn->query("INSERT IGNORE INTO users (username, password) VALUES ('hunter', 'moonlight'), ('alice', 'wonderland')");
+
+// ---------------------------
+// Handle POST (vulnerable SQL on purpose for CTF)
+// ---------------------------
+$output_html = '';
+if (isset($_POST['username'], $_POST['password'])) {
+    // Intentionally not escaping input — this page is an SQLi challenge.
+    $u = $_POST['username'];
+    $p = $_POST['password'];
+
+    // Vulnerable SQLi query (kept on purpose)
+    $sql = "SELECT * FROM users WHERE username='$u' AND password='$p'";
+
+    $res = $conn->query($sql);
+    if ($res && $res->num_rows > 0) {
+        // If flag file exists and is readable, show it
+        $flag_file = realpath(__DIR__ . '/../flags/flag_sqli.txt');
+        if ($flag_file && is_file($flag_file) && is_readable($flag_file)) {
+            $flag = htmlspecialchars(file_get_contents($flag_file), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+            $output_html = "<div class='flag'><span class='flag-inner'>Congrats! {$flag}</span></div>";
+        } else {
+            $output_html = "<div class='ok'>You bypassed the login, but the flag file is missing.</div>";
+        }
+    } else {
+        $output_html = "<div class='warning'>Invalid credentials...</div>";
+    }
+}
+echo $output_html;
+?>
+
+    <!-- Login form -->
+    <form method="POST" class="login-form" autocomplete="off">
+        <input type="text" name="username" placeholder="Username" required>
+        <input type="password" name="password" placeholder="Password" required>
+        <div class="form-row">
+            <button type="submit" class="submit-btn">Login</button>
+        </div>
+    </form>
+</div>
+
+<style>
+.page-container {
+    max-width: 900px;
+    margin: 40px auto;
+    padding: 30px;
+    background: rgba(0,0,0,0.45);
+    border-radius: 12px;
+    border: 1px solid rgba(0,255,255,0.06);
+    font-family: 'Fira Code', monospace;
+    color: #e6eef6;
+    text-align: center;
+}
+.neon-title { color: #00ffff; text-shadow: 0 0 10px rgba(0,255,255,0.2); font-size: 2rem; margin-bottom: 20px; }
+.story-panel { background: rgba(0,0,0,0.25); border-left: 4px solid rgba(0,255,255,0.06); padding: 14px 18px; margin-bottom: 20px; border-radius: 8px; text-align: left; }
+.story { color: #dfffe4; line-height:1.5; margin-bottom:8px; }
+.hint-panel { background: rgba(255,255,0,0.03); border: 1px dashed rgba(255,255,0,0.06); padding: 10px 14px; margin: 8px 0; border-radius: 8px; color: #ffea00; font-style: italic; text-align: left; }
+.login-form { margin-top: 20px; display: grid; gap: 12px; align-items: center; }
+.login-form input { padding: 14px 16px; border-radius: 8px; border: 1px solid rgba(0,255,255,0.06); background: #071017; color: #dfffe4; font-size: 1rem; outline: none; width: 100%; }
+.login-form input:focus { box-shadow: 0 0 0 6px rgba(0,255,255,0.03); }
+.form-row { display:flex; justify-content:center; }
+.submit-btn { padding: 12px 24px; border-radius: 8px; border: none; background: linear-gradient(180deg, #00ffd0, #00b3a0); color: #001a09; font-weight:700; cursor:pointer; }
+.submit-btn:hover { transform: translateY(-2px); }
+.warning { background: rgba(255,59,59,0.04); color: #ff9a9a; padding:10px 12px; border-radius:8px; margin-bottom:10px; text-align:center; }
+.ok { background: rgba(59,255,131,0.04); color: #b0ffca; padding:10px 12px; border-radius:8px; margin-bottom:10px; text-align:center; }
+.flag { margin-top: 16px; padding: 14px 18px; border-radius: 10px; background: linear-gradient(180deg, rgba(255,255,255,0.02), rgba(0,255,204,0.02)); border: 2px solid rgba(0,255,204,0.14); color: #00ffd0; font-weight:700; text-align:center; box-shadow: 0 8px 24px rgba(0,255,204,0.04); }
+.flag-inner { display:inline-block; font-family:'Fira Code', monospace; font-size:1.05rem; letter-spacing:0.5px; }
+</style>
+
+<?php include "../includes/footer.php"; ?>

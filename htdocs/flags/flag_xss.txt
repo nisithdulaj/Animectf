@@ -1,0 +1,1 @@
+CTF{anime_xss_success}
